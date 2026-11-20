@@ -123,7 +123,7 @@ import UtterLeafCore
         LeafTheme.apply(model.store.database.preferences.appearance)
         let root = RootView(model: model, store: model.store)
         window = UtterLeafWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 840), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.title = "UtterLeaf · 言叶"; window.titlebarAppearsTransparent = true
+        window.title = "UtterLeaf · 言叶"; window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false; window.minSize = NSSize(width: 900, height: 680)
         window.contentView = NSHostingView(rootView: root); window.center()
         window.setFrameAutosaveName("UtterLeafMain")

@@ -22,6 +22,15 @@ final class MeetingWorkflowTests: XCTestCase {
         XCTAssertEqual(value.brief, "A summary [u0]")
         XCTAssertEqual(MeetingTextSection.allCases, [.notes, .raw, .brief])
     }
+    func testVoiceprintIdentificationIsAStepOnlyWithVoicesAndBeforeBrief() {
+        var value = meeting()
+        XCTAssertEqual(MeetingWorkflow.next(value, voiceprints: false), .brief)
+        XCTAssertEqual(MeetingWorkflow.next(value, voiceprints: true), .identify)
+        value.voiceLabels = [:]
+        XCTAssertEqual(MeetingWorkflow.next(value, voiceprints: true), .brief, "a finished run with no matches still completes the step")
+        value.voiceLabels = nil; value.brief = "A summary [u0]"
+        XCTAssertEqual(MeetingWorkflow.next(value, voiceprints: true), .read, "skipping identification by generating a Brief is allowed")
+    }
     func testExportUsesSelectedVersionSpeakerCorrectionsAndReferencePreference() throws {
         var value = meeting()
         value.speakerNames["3"] = "Alice"; value.speakerOverrides = ["u0": "3"]

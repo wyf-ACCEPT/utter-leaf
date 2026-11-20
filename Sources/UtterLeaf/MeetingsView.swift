@@ -173,13 +173,7 @@ struct MeetingsView: View {
 
                     } else { Text("尚无完整转录。可结束录音、导入已有音频，或核对已提交的任务。").foregroundStyle(LeafTheme.muted) }
                 } else {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("已注册声纹的人会自动标注，识别不到的保留编号。名称可修改，同名表示同一个人。").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
-                        Spacer()
-                        Button { model.identifySpeakers() } label: { Label("用声纹识别说话人", systemImage: "person.wave.2") }
-                            .font(LeafType.caption).handCursor().disabled(model.blocksDictation)
-                            .help("从每位说话人随机抽几句，与已注册声纹比对；只发送约三分钟音频")
-                    }
+                    Text("已注册声纹的人会自动标注，识别不到的保留编号。名称可修改，同名表示同一个人。").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 16)], alignment: .leading, spacing: 12) {
                         ForEach(Array(Set(value.segments.map(\.speaker))).sorted(), id: \.self) { speaker in
                             VStack(alignment: .leading, spacing: 6) {
@@ -235,6 +229,8 @@ struct MeetingsView: View {
                     HStack {
                         Button(value.requestID == nil ? "转录整场会议" : "核对转录", action: model.transcribe).disabled(model.busy || !value.segments.isEmpty).handCursor()
                         Button(value.brief.isEmpty ? "直接生成 Brief" : "更新 Brief") { tab = "Brief"; model.summarize() }.disabled(model.busy || value.segments.isEmpty).handCursor()
+                        Button(value.voiceLabels == nil ? "声纹识别说话人" : "重新声纹识别") { tab = "转录"; model.identifySpeakers() }.disabled(model.busy || value.segments.isEmpty).handCursor()
+                            .help("从每位说话人随机抽几句与已注册声纹比对；手动改过的名字不受影响")
                     }.buttonStyle(.bordered)
                 }.font(LeafType.caption)
 
@@ -250,10 +246,12 @@ struct MeetingsView: View {
         switch tab { case "笔记": return .notes; case "转录": return .raw; default: return .brief }
     }
     @ViewBuilder private func workflow(_ value: MeetingRecord) -> some View {
-        let next = MeetingWorkflow.next(value)
+        let next = MeetingWorkflow.next(value, voiceprints: hasVoices)
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 step("原始转录", done: !value.segments.isEmpty, current: next == .transcribe)
+                Image(systemName: "chevron.right").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+                step(value.voiceLabels.map { "声纹识别 \($0.count)/\(speakerCount(value))" } ?? "声纹识别", done: value.voiceLabels != nil, current: next == .identify)
                 Image(systemName: "chevron.right").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
                 step("Brief（可选）", done: !value.brief.isEmpty && value.briefNeedsUpdate != true, current: next == .brief || next == .read)
             }
@@ -271,13 +269,16 @@ struct MeetingsView: View {
             .accessibilityLabel(title + (done ? "，已完成" : current ? "，下一步" : "，待完成"))
     }
     private func workflowDescription(_ value: MeetingRecord) -> some View {
-        let next = MeetingWorkflow.next(value)
+        let next = MeetingWorkflow.next(value, voiceprints: hasVoices)
         let heading: String
         let detail: String
         switch next {
         case .transcribe:
             heading = model.busy ? "正在准备原始转录" : "先获得完整的原始转录"
             detail = model.busy ? "音频正在保存、提交或由供应商处理，完成后可生成 Brief。" : "使用整场录音识别文字与说话人。"
+        case .identify:
+            heading = "原始转录已就绪，可用声纹识别说话人"
+            detail = "每位说话人抽几句与已注册声纹比对，约三分钟音频；识别不到的保留编号。"
         case .brief:
             heading = value.briefNeedsUpdate == true ? "转录有改动，可更新 Brief" : "原始转录已就绪，可生成 Brief"
             detail = "结合原始转录和你的笔记，生成摘要、决定、待办与未决问题；不需要可以跳过。"
@@ -291,21 +292,24 @@ struct MeetingsView: View {
         }
     }
     @ViewBuilder private func nextAction(_ value: MeetingRecord) -> some View {
-        let next = MeetingWorkflow.next(value)
+        let next = MeetingWorkflow.next(value, voiceprints: hasVoices)
         Button {
             switch next {
             case .transcribe: tab = "转录"; model.transcribe()
+            case .identify: tab = "转录"; model.identifySpeakers()
             case .brief: tab = "Brief"; model.summarize()
             case .read: tab = "Brief"
             }
         } label: {
             HStack(spacing: 8) {
                 if model.busy { ProgressView().controlSize(.small) }
-                Text(model.busy ? "处理中…" : (next == .brief ? (value.brief.isEmpty ? "生成 Brief" : "更新 Brief") : next == .read ? "查看 Brief" : value.requestID == nil ? "转录整场会议" : "核对转录"))
+                Text(model.busy ? "处理中…" : next == .identify ? "声纹识别说话人" : (next == .brief ? (value.brief.isEmpty ? "生成 Brief" : "更新 Brief") : next == .read ? "查看 Brief" : value.requestID == nil ? "转录整场会议" : "核对转录"))
                 if !model.busy { Image(systemName: "arrow.right") }
             }.frame(minWidth: 130)
         }.buttonStyle(PrimaryStyle()).handCursor().disabled(model.busy)
     }
+    private var hasVoices: Bool { meetings.index.voices.contains(where: \.enabled) }
+    private func speakerCount(_ value: MeetingRecord) -> Int { Set(value.segments.map { value.speaker(for: $0) }).subtracting(["unknown"]).count }
     private func clock(_ seconds: Double) -> String { let n = max(0, Int(seconds)); return n >= 3600 ? String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60) : String(format: "%02d:%02d", n / 60, n % 60) }
     private func status(_ state: String) -> String {
         ["draft": "待开始", "preparing": "准备录音", "importing": "导入音频", "recording": "录音中", "paused": "已暂停", "saving": "保存音频", "recorded": "录音已保存", "transcribing": "转录中", "summarizing": "生成 Brief 中", "transcribed": "转录已完成", "ready": "笔记已完成", "interrupted": "上次中断，可恢复", "pending": "等待服务端结果", "failed": "需要处理" ][state] ?? state

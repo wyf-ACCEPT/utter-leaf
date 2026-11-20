@@ -9,9 +9,11 @@ public enum MeetingTextSection: String, CaseIterable, Identifiable {
 }
 public enum MeetingWorkflow {
     /// Notes, then the raw transcript, then an optional Brief generated straight from the raw transcript.
-    public enum Next: Equatable { case transcribe, brief, read }
-    public static func next(_ meeting: MeetingRecord) -> Next {
+    public enum Next: Equatable { case transcribe, identify, brief, read }
+    /// Voiceprint identification is a step only when voices are enabled and it has not run before a Brief exists.
+    public static func next(_ meeting: MeetingRecord, voiceprints: Bool = false) -> Next {
         if meeting.segments.isEmpty { return .transcribe }
+        if voiceprints, meeting.voiceLabels == nil, meeting.brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .identify }
         return meeting.brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || meeting.briefNeedsUpdate == true ? .brief : .read
     }
 }

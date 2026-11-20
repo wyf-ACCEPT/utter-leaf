@@ -31,6 +31,7 @@ final class MeetingPresentationTests: XCTestCase {
         }
         record.speakerNames = ["1": "Alice", "2": "Bob", "3": "Carol", "4": "Dave", "5": "Eve"]
         record.notes = "先确认方案与交付时间。"
+        try model.store.saveVoices([VoiceIdentity(id: "synthetic-voice", name: "Alice")])
         for stage in ["raw", "brief"] {
             if stage == "brief" { record.brief = "# 会议纪要\n\n周三完成设计稿，周五一起确认。[u0][u1]"; record.state = "ready" }
             try model.store.save(record); model.selected = record.id
