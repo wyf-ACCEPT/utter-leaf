@@ -24,6 +24,7 @@ import UtterLeafCore
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated { self?.closeEmptySettings(note) }
         }
+        for delay in [0.0, 0.5, 2.0] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.sweepRestoredSettings() } }
         if ProcessInfo.processInfo.arguments.contains("--minutes-file-probe") {
             NSApp.setActivationPolicy(.prohibited)
             Task {
@@ -189,11 +190,15 @@ import UtterLeafCore
     func showMain() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
     func showSettings() { model.route = "模型与设置"; showMain() }
     /// Close the placeholder SwiftUI Settings window if macOS restores or opens it anyway.
+    private func isPlaceholderSettings(_ candidate: NSWindow) -> Bool {
+        candidate !== window && candidate !== panel && (candidate.identifier?.rawValue.contains("Settings") == true || candidate.title.hasSuffix("Settings"))
+    }
     private func closeEmptySettings(_ note: Notification) {
-        guard let opened = note.object as? NSWindow, opened !== window, opened !== panel,
-              opened.identifier?.rawValue.contains("Settings") == true || opened.title.hasSuffix("Settings") else { return }
+        guard let opened = note.object as? NSWindow, isPlaceholderSettings(opened) else { return }
         opened.close(); showSettings()
     }
+    /// Window restoration can bring the placeholder back at launch without making it key.
+    private func sweepRestoredSettings() { NSApp.windows.filter(isPlaceholderSettings).forEach { $0.isRestorable = false; $0.close() } }
     @objc func openMeetings() { model.route = "会议"; showMain() }
     @objc func openMain() { showMain() }
     @objc func toggleRecording() { model.toggle() }
