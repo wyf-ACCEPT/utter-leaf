@@ -189,7 +189,7 @@ struct MeetingsView: View {
                                         HStack {
                                             Button { model.playback(at: row.start) } label: { Text(clock(row.start)).monospacedDigit() }.handCursor()
                                             Text(value.name(for: value.speaker(for: row))).font(LeafType.headline)
-                                            Spacer(); Text("[\(row.id)]").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+                                            Spacer()
                                         }
                                         Text(value.text(for: row)).textSelection(.enabled)
                                         HStack {
