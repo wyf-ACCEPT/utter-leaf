@@ -32,3 +32,22 @@ private struct LeafInputChrome: ViewModifier {
 extension View {
     func leafInput(focus: FocusState<Bool>.Binding? = nil) -> some View { modifier(LeafInputChrome(focus: focus)) }
 }
+
+/// Visible well for nested scroll areas so users can tell inner scrolling from page scrolling.
+private struct LeafScrollWell: ViewModifier {
+    @State private var hovered = false
+    func body(content: Content) -> some View {
+        content.scrollIndicators(.visible)
+            .padding(.horizontal, 6).padding(.vertical, 6)
+            .background(LeafTheme.mist, in: RoundedRectangle(cornerRadius: 12))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(hovered ? LeafTheme.leaf.opacity(0.55) : LeafTheme.line, lineWidth: 1)
+                .allowsHitTesting(false))
+            .onHover { hovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovered)
+    }
+}
+extension View {
+    func leafScrollWell() -> some View { modifier(LeafScrollWell()) }
+}

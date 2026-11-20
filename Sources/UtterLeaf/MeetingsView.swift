@@ -84,7 +84,7 @@ struct MeetingsView: View {
                                 }.buttonStyle(.plain).handCursor().disabled(model.blocksDictation)
                             }
                         }
-                    }.frame(height: 320).scrollIndicators(.visible).accessibilityLabel("会议记录，可滚动")
+                    }.frame(height: 320).leafScrollWell().accessibilityLabel("会议记录，可滚动")
 
                 }
             }
@@ -168,7 +168,7 @@ struct MeetingsView: View {
                                     }
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.frame(height: 360).scrollIndicators(.visible).accessibilityLabel("实时原始转录，可滚动")
+                        }.frame(height: 360).leafScrollWell().accessibilityLabel("实时原始转录，可滚动")
 
                     } else { Text("尚无完整转录。可结束录音、导入已有音频，或核对已提交的任务。").foregroundStyle(LeafTheme.muted) }
                 } else {
@@ -199,7 +199,7 @@ struct MeetingsView: View {
                                     }.padding(10).background(focusedSegment == row.id ? LeafTheme.leaf.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10)).id(row.id)
                                 }
                             }
-                        }.frame(height: 420)
+                        }.frame(height: 420).leafScrollWell()
                         .task(id: focusedSegment) { await Task.yield(); if let id = focusedSegment { proxy.scrollTo(id, anchor: .top) } }
                     }
                 }
@@ -217,7 +217,7 @@ struct MeetingsView: View {
                     ScrollView {
                         Text(MeetingProtocol.briefForDisplay(value.brief, references: false))
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                    }.frame(height: 360).scrollIndicators(.visible).accessibilityLabel("会议 Brief，无溯源编号")
+                    }.frame(height: 360).leafScrollWell().accessibilityLabel("会议 Brief，无溯源编号")
                     Button("编辑原稿") { model.briefReferences = true; model.saveOptions() }
                         .buttonStyle(.bordered).handCursor().help("展开带溯源编号的原稿进行编辑")
                 }
