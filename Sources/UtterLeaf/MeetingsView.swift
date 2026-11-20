@@ -5,7 +5,7 @@ import UtterLeafCore
 struct MeetingsView: View {
     @ObservedObject var model: MeetingModel
     @ObservedObject var meetings: MeetingStore
-    @State private var tab = "笔记"
+    @State private var tab = "转录"
     @State private var exporting = false
     @State private var exportFile = MeetingTextFile(text: "")
     @State private var exportName = "会议.txt"
@@ -16,7 +16,7 @@ struct MeetingsView: View {
     @State private var editingSegment: MeetingUtterance?
     @State private var correcting: MeetingUtterance?
     @State private var focusedSegment: String?
-    init(model: MeetingModel, meetings: MeetingStore, initialTab: String = "笔记") {
+    init(model: MeetingModel, meetings: MeetingStore, initialTab: String = "转录") {
         self.model = model; self.meetings = meetings; _tab = State(initialValue: initialTab)
     }
     var body: some View {
@@ -109,6 +109,7 @@ struct MeetingsView: View {
                 model.edit { if $0.speakerOverrides == nil { $0.speakerOverrides = [:] }; $0.speakerOverrides?[row.id] = speaker }
             }
         }
+        .onChange(of: model.current?.id) { _, _ in tab = "转录" }
         .confirmationDialog("删除这场会议的全部本机音频、转录、笔记与 Brief？此操作无法撤销；API 用量与声纹库仍保留。", isPresented: $confirmMeetingDeletion) {
             Button("删除本机会议", role: .destructive, action: model.deleteMeeting)
             Button("取消", role: .cancel) {}
@@ -132,7 +133,7 @@ struct MeetingsView: View {
                 if !value.segments.isEmpty { MeetingNamingView(model: model, meeting: value) }
                 workflow(value)
             }
-            LeafSegments(title: "会议内容", selection: $tab, items: [LeafSegment("笔记", "我的笔记"), LeafSegment("转录", "原始转录"), LeafSegment("Brief", "Brief")])
+            LeafSegments(title: "会议内容", selection: $tab, items: [LeafSegment("转录", "原始转录"), LeafSegment("笔记", "我的笔记"), LeafSegment("Brief", "Brief")])
             if !model.recording {
                 HStack {
                     Text(section.title).font(LeafType.headline)

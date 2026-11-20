@@ -28,7 +28,7 @@ public enum VoiceprintProbe {
             let length = item.row.end - item.row.start
             let previous = i > 0 ? rows[i - 1].row.end : -.infinity
             let next = i + 1 < rows.count ? rows[i + 1].row.start : .infinity
-            guard item.speaker != "unknown", (3...15).contains(length),
+            guard item.speaker != "unknown", (4...15).contains(length),
                   item.row.start - previous >= 0.3, next - item.row.end >= 0.3 else { continue }
             pools[item.speaker, default: []].append((item.speaker, item.row))
         }
@@ -55,29 +55,39 @@ public enum VoiceprintProbe {
 
     public static func seconds(_ clips: [VoiceprintProbeClip]) -> Double { (clips.last?.probeEnd ?? 0) + silence }
 
-    /// Map each diarized speaker to a registered name only when its clips agree; otherwise leave it unlabeled.
-    public static func assign(clips: [VoiceprintProbeClip], recognized: [MeetingUtterance], names: Set<String>) -> [String: String] {
-        var votes: [String: [String]] = [:], counts: [String: Int] = [:]
-        for clip in clips {
-            counts[clip.speaker, default: 0] += 1
+    /// The registered name each clip was matched to, or nil when the provider returned only a cluster ID.
+    public static func matches(clips: [VoiceprintProbeClip], recognized: [MeetingUtterance], names: Set<String>) -> [String?] {
+        clips.map { clip in
             var overlap: [String: Double] = [:]
             for row in recognized {
                 let shared = min(row.end, clip.probeEnd) - max(row.start, clip.probeStart)
                 if shared > 0 { overlap[row.speaker, default: 0] += shared }
             }
             guard let best = overlap.max(by: { $0.value < $1.value }), names.contains(best.key),
-                  best.value >= 0.3 * (clip.probeEnd - clip.probeStart) else { continue }
-            votes[clip.speaker, default: []].append(best.key)
+                  best.value >= 0.3 * (clip.probeEnd - clip.probeStart) else { return nil }
+            return best.key
+        }
+    }
+
+    /// Label a diarized speaker only when at least two matched clips and two thirds of its matched clips agree.
+    /// Unmatched clips (short or unclear audio) abstain instead of diluting the vote.
+    public static func assign(clips: [VoiceprintProbeClip], matched: [String?]) -> [String: String] {
+        var votes: [String: [String]] = [:], counts: [String: Int] = [:]
+        for (clip, name) in zip(clips, matched) {
+            counts[clip.speaker, default: 0] += 1
+            if let name { votes[clip.speaker, default: []].append(name) }
         }
         var labels: [String: String] = [:]
         for (speaker, list) in votes {
             let tally = Dictionary(list.map { ($0, 1) }, uniquingKeysWith: +).sorted { $0.value > $1.value }
-            let total = counts[speaker] ?? 0
-            guard let top = tally.first, top.value >= min(2, total), Double(top.value) >= 0.6 * Double(total),
+            guard let top = tally.first, top.value >= min(2, counts[speaker] ?? 0), 3 * top.value >= 2 * list.count,
                   tally.count < 2 || tally[1].value < top.value else { continue }
             labels[speaker] = top.key
         }
         return labels
+    }
+    public static func assign(clips: [VoiceprintProbeClip], recognized: [MeetingUtterance], names: Set<String>) -> [String: String] {
+        assign(clips: clips, matched: matches(clips: clips, recognized: recognized, names: names))
     }
 
     /// Write the probe as 16-bit PCM WAV: each clip followed by one second of silence.

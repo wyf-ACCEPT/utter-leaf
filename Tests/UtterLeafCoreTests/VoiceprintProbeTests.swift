@@ -36,11 +36,12 @@ final class VoiceprintProbeTests: XCTestCase {
 
     func testAssignRequiresAgreementAndRegisteredNames() {
         func clip(_ sp: String, _ i: Int) -> VoiceprintProbeClip { .init(speaker: sp, segmentID: "\(sp)-\(i)", sourceStart: 0, sourceEnd: 5, probeStart: Double(i) * 10, probeEnd: Double(i) * 10 + 5) }
-        let clips = [clip("1", 0), clip("1", 1), clip("1", 2), clip("2", 3), clip("2", 4), clip("3", 5), clip("3", 6)]
-        let said = ["Alice", "Alice", "Bob", "Bob", "Carol", "0", "0"]
+        let clips = [clip("1", 0), clip("1", 1), clip("1", 2), clip("2", 3), clip("2", 4), clip("3", 5), clip("3", 6),
+                     clip("4", 7), clip("4", 8), clip("4", 9), clip("4", 10), clip("4", 11)]
+        let said = ["Alice", "Alice", "Bob", "Bob", "Carol", "0", "0", "Dave", "0", "Dave", "1", "0"]
         let recognized = said.enumerated().map { MeetingUtterance(id: "r\($0)", start: Double($0) * 10, end: Double($0) * 10 + 5, speaker: $1, text: "x") }
-        let labels = VoiceprintProbe.assign(clips: clips, recognized: recognized, names: ["Alice", "Bob", "Carol"])
-        XCTAssertEqual(labels, ["1": "Alice"], "split votes and unregistered cluster IDs stay unlabeled")
+        let labels = VoiceprintProbe.assign(clips: clips, recognized: recognized, names: ["Alice", "Bob", "Carol", "Dave"])
+        XCTAssertEqual(labels, ["1": "Alice", "4": "Dave"], "split votes and unregistered cluster IDs stay unlabeled; unmatched clips abstain")
     }
 
     func testWriteProbeCopiesClipsWithSilence() throws {

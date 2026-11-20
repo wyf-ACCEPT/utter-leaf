@@ -126,7 +126,8 @@ final class MeetingImportTests: XCTestCase {
         XCTAssertEqual(uploadedVoiceprints.compactMap { $0["id"] as? String }, ["spk-a"])
         XCTAssertTrue(ledger.database.calls.contains { $0.model == "meeting-voiceprint-probe" && $0.status == .succeeded })
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: model.store.folder(model.current!.id).path)
-        XCTAssertFalse(leftovers.contains { $0.hasPrefix("voiceprint-") })
+        XCTAssertFalse(leftovers.contains("voiceprint-probe.wav")); XCTAssertFalse(leftovers.contains("voiceprint-request.json"))
+        XCTAssertTrue(leftovers.contains("voiceprint-probe-result.json"))
     }
     @MainActor func testImportDefaultsToMinutesAndNeverSubmitsDoubaoWhenItReturnsText() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -311,7 +311,9 @@ import UtterLeafCore
                 for _ in 0..<200 {
                     try Task.checkCancellation()
                     if let result = try await api.query(call: call) {
-                        let labels = VoiceprintProbe.assign(clips: clips, recognized: result.segments, names: Set(voices.map(\.name)))
+                        let matched = VoiceprintProbe.matches(clips: clips, recognized: result.segments, names: Set(voices.map(\.name)))
+                        let labels = VoiceprintProbe.assign(clips: clips, matched: matched)
+                        saveProbeDiagnostics(value.id, clips: clips, matched: matched, labels: labels, voices: voices)
                         let speakers = Set(value.segments.map { value.speaker(for: $0) }).subtracting(["unknown"])
                         edit { record in
                             if record.voiceLabels != labels, !record.brief.isEmpty { record.briefNeedsUpdate = true }
@@ -327,6 +329,17 @@ import UtterLeafCore
             } catch is CancellationError { message = prefix + "已停止声纹识别，说话人保留编号。" }
             catch { message = prefix + "声纹识别未完成（\(safeFailure(error).message)），说话人保留编号。" }
         }
+    }
+    /// Keep the last probe's per-clip outcome locally (no audio, no transcript text) to explain misses.
+    private func saveProbeDiagnostics(_ id: UUID, clips: [VoiceprintProbeClip], matched: [String?], labels: [String: String], voices: [VoiceIdentity]) {
+        let rows: [[String: Any]] = zip(clips, matched).map { clip, name in
+            ["speaker": clip.speaker, "segmentID": clip.segmentID, "seconds": (clip.sourceEnd - clip.sourceStart), "start": clip.sourceStart, "matched": name ?? NSNull()]
+        }
+        let payload: [String: Any] = ["created": ISO8601DateFormatter().string(from: Date()), "voices": voices.map(\.name), "labels": labels, "clips": rows]
+        let path = store.folder(id).appendingPathComponent("voiceprint-probe-result.json")
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? data.write(to: path, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
     }
     private func transcribeWithDoubao() {
         guard let value = current else { return }
