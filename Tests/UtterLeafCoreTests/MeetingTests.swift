@@ -153,6 +153,16 @@ final class MeetingTests: XCTestCase {
         catch { XCTAssertEqual(safeFailure(error).code, "voiceprint_rejected") }
         XCTAssertEqual(actions, ["Action=ListVoiceprint"])
     }
+    @MainActor func testVoiceListAcceptsLiveSpeakIDSpelling() async throws {
+        let api = MeetingAPI(credentials: { _ in "synthetic" }) { req in
+            let rows: [[String: Any]] = [["SpeakID": "a", "SpeakerName": "Alice", "Status": 1], ["SpeakId": "b", "SpeakerName": "Bob", "Status": 1]]
+            let payload: [String: Any] = ["Result": ["Code": 1000, "TotalCount": 2, "AudioEmbedding": rows]]
+            return (try JSONSerialization.data(withJSONObject: payload), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let voices = try await api.listVoices()
+        XCTAssertEqual(voices.map(\.id), ["a", "b"])
+        XCTAssertEqual(voices.map(\.name), ["Alice", "Bob"])
+    }
     @MainActor func testExistingRequestIsQueriedWithoutAnotherUpload() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

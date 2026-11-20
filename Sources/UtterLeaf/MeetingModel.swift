@@ -457,7 +457,7 @@ import UtterLeafCore
             do {
                 try store.markVoiceMutation(true)
                 let result = try await api.voiceprint(action: "UpdateVoiceprint", body: ["Action": 0, "AudioUrl": audioURL, "SpeakerName": name.trimmingCharacters(in: .whitespacesAndNewlines)])
-                guard let id = result["SpeakId"] as? String, !id.isEmpty else { throw AppFailure("声纹注册结果不明确，请刷新列表核对，避免重复注册。", code: "voiceprint_registration_unknown") }
+                guard let id = MeetingAPI.speakID(result), !id.isEmpty else { throw AppFailure("声纹注册结果不明确，请刷新列表核对，避免重复注册。", code: "voiceprint_registration_unknown") }
                 var voices = store.index.voices; voices.append(.init(id: id, name: name)); try store.saveVoices(voices); try store.markVoiceMutation(false)
                 message = "声纹注册成功，下一次会议会带上此身份。"
             } catch { message = "声纹注册未确认。请先刷新列表核对，不要直接重复注册。" }

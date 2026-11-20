@@ -60,13 +60,15 @@ import UtterLeafCore
             call.status = .failed; call.errorCode = safeFailure(error).code; call.finished = Date(); onCall?(call); throw error
         }
     }
+    /// Live responses use `SpeakID`; the documentation spells it `SpeakId`. Accept both.
+    nonisolated static func speakID(_ row: [String: Any]) -> String? { (row["SpeakID"] as? String) ?? (row["SpeakId"] as? String) }
     func listVoices() async throws -> [VoiceIdentity] {
         var voices: [VoiceIdentity] = []
         for page in 0..<100 {
             let result = try await voiceprint(action: "ListVoiceprint", body: ["Limit": 50, "Offset": page])
             guard let rows = result["AudioEmbedding"] as? [[String: Any]], let total = result["TotalCount"] as? Int else { throw AppFailure("声纹列表不完整，已保留本地名单。", code: "voiceprint_list") }
             for row in rows {
-                guard let id = row["SpeakId"] as? String, let name = row["SpeakerName"] as? String, !id.isEmpty, !name.isEmpty else {
+                guard let id = MeetingAPI.speakID(row), let name = row["SpeakerName"] as? String, !id.isEmpty, !name.isEmpty else {
                     throw AppFailure("声纹列表字段不完整，已保留本地名单。", code: "voiceprint_list")
                 }
                 if row["Status"] as? Int == 1 { voices.append(.init(id: id, name: name)) }
