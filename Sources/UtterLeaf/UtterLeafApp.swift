@@ -4,7 +4,12 @@ import UtterLeafCore
 
 @main struct UtterLeafApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    var body: some Scene { Settings { EmptyView() } }
+    // SwiftUI needs a scene; the real settings live in the main window, so the system Settings
+    // command routes there instead of opening this empty window.
+    var body: some Scene {
+        Settings { EmptyView() }
+            .commands { CommandGroup(replacing: .appSettings) { Button("设置…") { delegate.showSettings() }.keyboardShortcut(",") } }
+    }
 }
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel(store: (ProcessInfo.processInfo.arguments.contains("--provider-smoke") || ProcessInfo.processInfo.arguments.contains("--minutes-file-probe"))
@@ -16,6 +21,9 @@ import UtterLeafCore
     var panel: NSPanel!
     var item: NSStatusItem!
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated { self?.closeEmptySettings(note) }
+        }
         if ProcessInfo.processInfo.arguments.contains("--minutes-file-probe") {
             NSApp.setActivationPolicy(.prohibited)
             Task {
@@ -179,6 +187,13 @@ import UtterLeafCore
         }
     }
     func showMain() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+    func showSettings() { model.route = "模型与设置"; showMain() }
+    /// Close the placeholder SwiftUI Settings window if macOS restores or opens it anyway.
+    private func closeEmptySettings(_ note: Notification) {
+        guard let opened = note.object as? NSWindow, opened !== window, opened !== panel,
+              opened.identifier?.rawValue.contains("Settings") == true || opened.title.hasSuffix("Settings") else { return }
+        opened.close(); showSettings()
+    }
     @objc func openMeetings() { model.route = "会议"; showMain() }
     @objc func openMain() { showMain() }
     @objc func toggleRecording() { model.toggle() }
