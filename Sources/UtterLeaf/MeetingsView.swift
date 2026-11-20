@@ -172,11 +172,17 @@ struct MeetingsView: View {
 
                     } else { Text("尚无完整转录。可结束录音、导入已有音频，或核对已提交的任务。").foregroundStyle(LeafTheme.muted) }
                 } else {
-                    Text("说话人名称可修改；同名表示你确认属于同一个人。未知身份请保留未知，不靠文本猜人名。").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("已注册声纹的人会自动标注，识别不到的保留编号。名称可修改，同名表示同一个人。").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+                        Spacer()
+                        Button { model.identifySpeakers() } label: { Label("用声纹识别说话人", systemImage: "person.wave.2") }
+                            .font(LeafType.caption).handCursor().disabled(model.blocksDictation)
+                            .help("从每位说话人随机抽几句，与已注册声纹比对；只发送约三分钟音频")
+                    }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 16)], alignment: .leading, spacing: 12) {
                         ForEach(Array(Set(value.segments.map(\.speaker))).sorted(), id: \.self) { speaker in
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("说话人 " + speaker).font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+                                Text("说话人 " + speaker + (value.voiceLabels?[speaker] == nil ? "" : " · 声纹识别")).font(LeafType.caption).foregroundStyle(LeafTheme.muted)
                                 TextField(value.name(for: speaker), text: Binding(get: { model.current?.speakerNames[speaker] ?? "" }, set: { name in model.editText { $0.speakerNames[speaker] = name } })).leafInput().accessibilityLabel("说话人 \(speaker) 姓名")
                             }
                         }

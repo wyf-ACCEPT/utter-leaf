@@ -32,6 +32,8 @@ public struct MeetingRecord: Codable, Identifiable {
     public var speakerOverrides: [String: String]?
     public var speakerNames: [String: String] = [:]
     public var voiceprints: [VoiceIdentity] = []
+    /// Speaker ID -> registered name inferred from sampled voiceprint matching.
+    public var voiceLabels: [String: String]?
     public var systemAudio = false
     public var importedAudioFile: String?
     public var importedOriginalName: String?
@@ -50,6 +52,7 @@ public struct MeetingRecord: Codable, Identifiable {
     public func speaker(for row: MeetingUtterance) -> String { speakerOverrides?[row.id] ?? row.speaker }
     public func name(for speaker: String) -> String {
         if let name = speakerNames[speaker], !name.isEmpty { return name }
+        if let name = voiceLabels?[speaker], !name.isEmpty { return name }
         let matches = voiceprints.filter { $0.id == speaker || $0.name == speaker }
         if matches.count == 1 { return matches[0].name + " · 声纹匹配" }
         return speaker == "unknown" ? "未知说话人" : "说话人 " + speaker

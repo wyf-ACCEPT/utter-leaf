@@ -270,12 +270,62 @@ import UtterLeafCore
                     edit { $0.segments = segments; $0.state = "transcribed"; $0.failureCode = nil }
                     busy = false; message = "飞书整场转录已完成。"; ledger.minutesAccounts.active.refresh(force: true)
                     if current?.nameCandidates == nil { suggestNames() }
+                    identifySpeakers(automatic: true)
                 }
             } catch {
                 busy = false
                 if error is CancellationError { edit { $0.state = "pending" }; message = "已停止本地等待，飞书原任务保留；下次继续核对。" }
                 else { fail(error) }
             }
+        }
+    }
+    /// Sample a few clean clips per diarized speaker, match them against registered voiceprints in one short
+    /// Doubao request, and label speakers whose clips agree. Unmatched speakers keep their numbered label.
+    func identifySpeakers(automatic: Bool = false) {
+        guard let value = current, !value.segments.isEmpty, !blocksDictation, store.error == nil else { return }
+        guard ledger.storageError == nil else { message = "用量账本不可写，已停止声纹识别。"; return }
+        // Automatic runs only use the local roster; refreshing from Doubao is a manual action.
+        if automatic, !store.index.voices.contains(where: \.enabled) { return }
+        busy = true; progress = MeetingWorkProgress(.identifying)
+        let prefix = automatic ? "飞书整场转录已完成。" : ""
+        operation = Task {
+            defer { busy = false }
+            let folder = store.folder(value.id)
+            let probe = folder.appendingPathComponent("voiceprint-probe.wav"), upload = folder.appendingPathComponent("voiceprint-request.json")
+            defer { try? FileManager.default.removeItem(at: probe); try? FileManager.default.removeItem(at: upload) }
+            do {
+                if store.index.voices.isEmpty { var fresh = try await api.listVoices(); for i in fresh.indices { fresh[i].enabled = true }; try store.saveVoices(fresh) }
+                let voices = Array(store.index.voices.filter(\.enabled).prefix(50))
+                guard !voices.isEmpty else { message = prefix + "还没有启用的声纹，说话人保留编号。"; return }
+                var rng = SystemRandomNumberGenerator()
+                let clips = VoiceprintProbe.plan(segments: value.segments.map { (value.speaker(for: $0), $0) }, using: &rng)
+                guard !clips.isEmpty else { message = prefix + "没有足够清晰的单人片段，说话人保留编号。"; return }
+                let seconds = VoiceprintProbe.seconds(clips)
+                try VoiceprintProbe.writeProbe(source: store.audio(value.id), clips: clips, destination: probe)
+                try await MeetingAPI.buildUpload(audio: probe, destination: upload, voices: voices, seconds: seconds)
+                try Task.checkCancellation()
+                var call = UsageCall(jobID: value.id, provider: "Doubao", model: "meeting-voiceprint-probe", price: .asr(.file, file: ledger.database.preferences.filePrice))
+                call.seconds = seconds; ledger.update(call)
+                guard ledger.storageError == nil else { throw AppFailure("用量回执保存失败，未发送声纹样本。", code: "meeting_usage_storage") }
+                call = try await api.submit(upload: upload, call: call)
+                for _ in 0..<200 {
+                    try Task.checkCancellation()
+                    if let result = try await api.query(call: call) {
+                        let labels = VoiceprintProbe.assign(clips: clips, recognized: result.segments, names: Set(voices.map(\.name)))
+                        let speakers = Set(value.segments.map { value.speaker(for: $0) }).subtracting(["unknown"])
+                        edit { record in
+                            if record.voiceLabels != labels, !record.brief.isEmpty { record.briefNeedsUpdate = true }
+                            record.voiceLabels = labels
+                        }
+                        message = prefix + (labels.isEmpty ? "声纹没有识别出已注册的人，说话人保留编号。"
+                            : "声纹识别出 \(labels.count)/\(speakers.count) 位说话人" + (labels.count < speakers.count ? "，其余保留编号。" : "。"))
+                        return
+                    }
+                    try await Task.sleep(for: .seconds(3))
+                }
+                message = prefix + "声纹识别等待超时，说话人保留编号；可稍后重试。"
+            } catch is CancellationError { message = prefix + "已停止声纹识别，说话人保留编号。" }
+            catch { message = prefix + "声纹识别未完成（\(safeFailure(error).message)），说话人保留编号。" }
         }
     }
     private func transcribeWithDoubao() {

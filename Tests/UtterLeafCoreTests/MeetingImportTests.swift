@@ -91,6 +91,43 @@ final class MeetingImportTests: XCTestCase {
         XCTAssertEqual(routes.filter { $0.hasSuffix("query") }.count, 1)
         XCTAssertFalse(ledger.database.calls.contains { $0.model.contains("live") || $0.model == "v2-realtime" })
     }
+    @MainActor func testMinutesTranscriptIsLabeledFromSampledVoiceprintProbe() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("synthetic.wav"); try writeAudio(source, rate: 16000, channels: 1, seconds: 40)
+        let ledger = LocalStore(root: root)
+        var routes: [String] = [], uploadedVoiceprints: [[String: Any]] = []
+        let api = MeetingAPI(credentials: { _ in "synthetic" }) { request in
+            routes.append(request.url!.path)
+            let body: [String: Any]
+            if request.url?.host == "api.deepseek.com" {
+                body = ["choices": [["finish_reason": "stop", "message": ["content": #"{"candidates":["a","b","c"]}"#]]]]
+            } else if request.url!.path.hasSuffix("submit") {
+                let json = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+                uploadedVoiceprints = ((json?["request"] as? [String: Any])?["voiceprints"] as? [[String: Any]]) ?? []
+                body = [:]
+            } else {
+                body = ["result": ["utterances": [["text": "x", "start_time": 0, "end_time": 1_000_000, "additions": ["speaker": "Alice"]]]]]
+            }
+            return (try JSONSerialization.data(withJSONObject: body), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["X-Api-Status-Code": "20000000"])!)
+        }
+        let segments = (0..<5).map { MeetingUtterance(id: "f\($0)", start: Double($0) * 7, end: Double($0) * 7 + 6, speaker: $0 % 2 == 0 ? "1" : "2", text: "speech") }
+        let model = MeetingModel(ledger: ledger, api: api, fileTranscriber: { _, _, _ in .transcript(segments) })
+        try model.store.saveVoices([VoiceIdentity(id: "spk-a", name: "Alice")])
+        model.importRecording(source)
+        for _ in 0..<600 {
+            if !model.busy && model.namingMeetingID == nil && model.current?.voiceLabels != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.current?.voiceLabels, ["1": "Alice", "2": "Alice"])
+        XCTAssertEqual(model.current.map { $0.name(for: "1") }, "Alice")
+        XCTAssertEqual(routes.filter { $0.hasSuffix("submit") }.count, 1)
+        XCTAssertEqual(uploadedVoiceprints.compactMap { $0["id"] as? String }, ["spk-a"])
+        XCTAssertTrue(ledger.database.calls.contains { $0.model == "meeting-voiceprint-probe" && $0.status == .succeeded })
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: model.store.folder(model.current!.id).path)
+        XCTAssertFalse(leftovers.contains { $0.hasPrefix("voiceprint-") })
+    }
     @MainActor func testImportDefaultsToMinutesAndNeverSubmitsDoubaoWhenItReturnsText() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
