@@ -41,6 +41,8 @@ import UtterLeafCore
     private var liveSessions: [String: MeetingLive] = [:]
     private var generation = UUID()
     private var player: AVAudioPlayer?
+    @Published var previewingSample: String?
+    private var previewStop: Task<Void, Never>?
     var onCaptureState: ((Bool, Double, Bool) -> Void)?
     var usesMicrophone: Bool { recording || ["preparing", "saving"].contains(current?.state ?? "") }
     var dictationBusy: (() -> Bool)?
@@ -526,30 +528,119 @@ import UtterLeafCore
             } catch { message = "声纹注册未确认。请先刷新列表核对，不要直接重复注册。" }
         }
     }
-    func updateVoice(_ value: VoiceIdentity, delete: Bool = false) {
-        guard !voiceBusy else { return }; voiceBusy = true
+    func updateVoice(_ value: VoiceIdentity, delete: Bool = false) { updateVoices([value], delete: delete) }
+    /// Rename or soft-delete several voiceprints (one person's samples) one call at a time.
+    func updateVoices(_ values: [VoiceIdentity], delete: Bool = false) {
+        guard !voiceBusy, !values.isEmpty else { return }; voiceBusy = true
         Task {
             defer { voiceBusy = false }
             do {
-                var body: [String: Any] = ["Action": delete ? 2 : 1, "SpeakId": value.id]
-                if !delete { body["SpeakerName"] = value.name }
-                _ = try await api.voiceprint(action: "UpdateVoiceprint", body: body)
-                var values = store.index.voices.filter { $0.id != value.id }; if !delete { values.append(value) }
-                try store.saveVoices(values); message = delete ? "已从可用声纹中移除；供应商为软删除，不代表物理清除。" : "声纹姓名已更新。"
+                for value in values {
+                    var body: [String: Any] = ["Action": delete ? 2 : 1, "SpeakId": value.id]
+                    if !delete { body["SpeakerName"] = value.name }
+                    _ = try await api.voiceprint(action: "UpdateVoiceprint", body: body)
+                    var current = store.index.voices
+                    if let i = current.firstIndex(where: { $0.id == value.id }) { if delete { current.remove(at: i) } else { current[i].name = value.name } }
+                    try store.saveVoices(current)
+                }
+                message = delete ? "已从可用声纹中移除；供应商为软删除，不代表物理清除。" : "声纹姓名已更新。"
             } catch { message = safeFailure(error).message }
         }
+    }
+    func setVoicesEnabled(_ ids: Set<String>, _ enabled: Bool) {
+        var values = store.index.voices
+        for i in values.indices where ids.contains(values[i].id) { values[i].enabled = enabled }
+        do { try store.saveVoices(values) } catch { message = store.error ?? "名单保存失败。" }
     }
     func toggleVoice(_ voice: VoiceIdentity) {
         var values = store.index.voices
         if let i = values.firstIndex(where: { $0.id == voice.id }) { values[i].enabled.toggle() }
         do { try store.saveVoices(values) } catch { message = store.error ?? "名单保存失败。" }
     }
+    /// Registration candidates for one diarized speaker of the current meeting.
+    func voiceSamples(for speaker: String) -> [VoiceprintSample] {
+        guard let value = current else { return [] }
+        return VoiceprintEnrollment.candidates(segments: value.segments.map { (value.speaker(for: $0), $0) }, speaker: speaker)
+    }
+    func preview(_ sample: VoiceprintSample) {
+        playback(at: sample.start)
+        guard player != nil else { return }
+        previewingSample = sample.id; previewStop?.cancel()
+        previewStop = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(sample.seconds + 0.2))
+            if !Task.isCancelled { self?.stopPlayback() }
+        }
+    }
+    var voiceVerifyAttempts = 6
+    var voiceVerifyDelay: Duration = .seconds(10)
+    /// Register each chosen sample as its own voiceprint under `name` (the provider takes one 5–30 s clip per
+    /// voiceprint). Each clip is staged in private S3 for the provider to fetch and removed afterwards. A failed or
+    /// timed-out call is resolved by listing, never by retrying: the gateway often answers 504 while the backend
+    /// still creates the entry, sometimes late.
+    @discardableResult func enrollVoice(speaker: String, name rawName: String, samples: [VoiceprintSample]) async -> Bool {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = current, !name.isEmpty, !samples.isEmpty, !voiceBusy, !blocksDictation else { return false }
+        voiceBusy = true; defer { voiceBusy = false }
+        stopPlayback()
+        let file = store.folder(value.id).appendingPathComponent("voiceprint-sample.wav")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var added = 0
+        do {
+            message = "正在核对豆包声纹名单…"
+            // Sync first so an entry created late by an earlier uncertain call is not mistaken for a new one.
+            var known = try await api.listVoices()
+            for i in known.indices { known[i].enabled = store.index.voices.first { $0.id == known[i].id }?.enabled ?? true }
+            try store.saveVoices(known); try store.markVoiceMutation(false)
+            for (n, sample) in samples.enumerated() {
+                message = "正在注册第 \(n + 1)/\(samples.count) 段声纹…"
+                try VoiceprintProbe.writeProbe(source: store.audio(value.id), clips: [VoiceprintEnrollment.clip(sample)], destination: file, gap: 0)
+                let (staging, url) = try await api.stageSample(file)
+                var id: String?
+                do {
+                    try store.markVoiceMutation(true)
+                    do {
+                        id = MeetingAPI.speakID(try await api.voiceprint(action: "UpdateVoiceprint", body: ["Action": 0, "AudioUrl": url.absoluteString, "SpeakerName": name]))
+                    } catch let failure as AppFailure where failure.code == "voiceprint_rejected" {
+                        // An explicit provider rejection is a definite outcome; nothing was created.
+                        try store.markVoiceMutation(false); throw failure
+                    } catch is CancellationError { throw CancellationError() }
+                    catch { id = nil }  // 504, timeout or lost connection: outcome unknown
+                    if id?.isEmpty != false {
+                        message = "第 \(n + 1) 段注册结果不明确，正在核对名单（不会重复提交）…"
+                        for _ in 0..<voiceVerifyAttempts {
+                            try await Task.sleep(for: voiceVerifyDelay)
+                            if let fresh = try await api.listVoices().first(where: { v in v.name == name && !known.contains { $0.id == v.id } }) { id = fresh.id; break }
+                        }
+                    }
+                } catch {
+                    await api.removeStagedSample(staging); throw error
+                }
+                await api.removeStagedSample(staging)
+                guard let id, !id.isEmpty else {
+                    message = "第 \(n + 1) 段注册结果仍不明确" + (added > 0 ? "（前 \(added) 段已注册）" : "") + "。请稍后点「刷新豆包名单」核对，不要直接重复注册。"
+                    return false
+                }
+                known.append(.init(id: id, name: name))
+                var voices = store.index.voices; voices.append(.init(id: id, name: name)); try store.saveVoices(voices); try store.markVoiceMutation(false)
+                added += 1
+            }
+        } catch {
+            let uncertain = store.index.voiceMutationUncertain == true
+            message = (added > 0 ? "已注册 \(added) 段，" : "") + "声纹注册未完成（\(safeFailure(error).message)）" + (uncertain ? "。结果不明确，请先刷新名单核对。" : "。")
+            return false
+        }
+        if (current?.speakerNames[speaker] ?? "").trimmingCharacters(in: .whitespaces).isEmpty, current?.voiceLabels?[speaker] != name {
+            editText { $0.speakerNames[speaker] = name }
+        }
+        message = "已为 \(name) 注册 \(added) 段声纹，之后的会议会自动识别。"
+        return true
+    }
     func playback(at seconds: Double = 0) {
         guard let value = current, !recording else { return }
         do { player = try AVAudioPlayer(contentsOf: store.originalAudio(value.id) ?? store.audio(value.id)); player?.currentTime = seconds; player?.play() }
         catch { message = "无法回听，请先恢复录音，或检查音频是否已删除。" }
     }
-    func stopPlayback() { player?.stop(); player = nil }
+    func stopPlayback() { player?.stop(); player = nil; previewingSample = nil; previewStop?.cancel(); previewStop = nil }
     var costSummary: String {
         guard let value = current else { return "" }
         let calls = ledger.database.calls.filter { $0.jobID == value.id }

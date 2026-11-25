@@ -60,6 +60,31 @@ import UtterLeafCore
             call.status = .failed; call.errorCode = safeFailure(error).code; call.finished = Date(); onCall?(call); throw error
         }
     }
+    /// Private S3 staging for voiceprint samples: the provider only registers from a URL.
+    struct SampleStaging { let bucket: String, region: String, key: String, accessKey: String, secret: String }
+    func stageSample(_ file: URL) async throws -> (staging: SampleStaging, url: URL) {
+        let staging: SampleStaging
+        do {
+            staging = SampleStaging(bucket: try credentials("UTTERLEAF_VOICEPRINT_BUCKET"), region: try credentials("UTTERLEAF_VOICEPRINT_REGION"),
+                                    key: "voiceprint/\(UUID().uuidString.lowercased()).wav",
+                                    accessKey: try credentials("UTTERLEAF_AWS_ACCESS_KEY_ID"), secret: try credentials("UTTERLEAF_AWS_SECRET_ACCESS_KEY"))
+        } catch { throw AppFailure("还没配置声纹样本的私有存储（~/.llm.env 中的 UTTERLEAF_AWS_* 与 UTTERLEAF_VOICEPRINT_*）。", code: "voiceprint_staging_missing") }
+        var put = URLRequest(url: presign("PUT", staging)); put.httpMethod = "PUT"
+        put.httpBody = try Data(contentsOf: file); put.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+        let (_, response) = try await perform(put)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw AppFailure("声纹样本上传失败（HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)），未注册。", code: "voiceprint_staging_upload")
+        }
+        return (staging, presign("GET", staging))
+    }
+    /// Best effort: the bucket also expires objects after one day.
+    func removeStagedSample(_ staging: SampleStaging) async {
+        var request = URLRequest(url: presign("DELETE", staging)); request.httpMethod = "DELETE"
+        _ = try? await perform(request)
+    }
+    private func presign(_ method: String, _ s: SampleStaging) -> URL {
+        S3Presigner.url(method: method, bucket: s.bucket, region: s.region, key: s.key, expires: 900, accessKey: s.accessKey, secret: s.secret, date: Date())
+    }
     /// Live responses use `SpeakID`; the documentation spells it `SpeakId`. Accept both.
     nonisolated static func speakID(_ row: [String: Any]) -> String? { (row["SpeakID"] as? String) ?? (row["SpeakId"] as? String) }
     func listVoices() async throws -> [VoiceIdentity] {

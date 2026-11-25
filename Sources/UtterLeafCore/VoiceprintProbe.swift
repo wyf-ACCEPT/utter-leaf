@@ -90,8 +90,8 @@ public enum VoiceprintProbe {
         assign(clips: clips, matched: matches(clips: clips, recognized: recognized, names: names))
     }
 
-    /// Write the probe as 16-bit PCM WAV: each clip followed by one second of silence.
-    public static func writeProbe(source: URL, clips: [VoiceprintProbeClip], destination: URL) throws {
+    /// Write the probe as 16-bit PCM WAV: each clip followed by `gap` seconds of silence.
+    public static func writeProbe(source: URL, clips: [VoiceprintProbeClip], destination: URL, gap: Double = silence) throws {
         let input = try FileHandle(forReadingFrom: source); defer { try? input.close() }
         let (rate, dataOffset, dataSize) = try pcmLayout(input)
         let frameBytes = 2
@@ -100,7 +100,7 @@ public enum VoiceprintProbe {
         try output.truncate(atOffset: 0)
         try output.write(contentsOf: header(rate: rate, dataBytes: 0))
         var written = 0
-        let silenceBytes = Data(count: Int(silence * Double(rate)) * frameBytes)
+        let silenceBytes = Data(count: Int(gap * Double(rate)) * frameBytes)
         for clip in clips {
             let from = min(dataSize, Int(clip.sourceStart * Double(rate)) * frameBytes)
             let to = min(dataSize, Int(clip.sourceEnd * Double(rate)) * frameBytes)

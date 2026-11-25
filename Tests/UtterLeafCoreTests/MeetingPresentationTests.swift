@@ -45,6 +45,22 @@ final class MeetingPresentationTests: XCTestCase {
                 try image.representation(using: .png, properties: [:])?.write(to: url)
             }
         }
+        try model.store.saveVoices([VoiceIdentity(id: "synthetic-voice", name: "Alice"), VoiceIdentity(id: "synthetic-voice-2", name: "Alice"), VoiceIdentity(id: "synthetic-bob", name: "Bob")])
+        record.segments += [.init(id: "u6", start: 70, end: 78, speaker: "1", text: "补充一句：设计稿里把交付节点也标出来。"), .init(id: "u7", start: 78.1, end: 84, speaker: "2", text: "收到。")]
+        try model.store.save(record)
+        let sheets: [(String, AnyView, CGFloat)] = [
+            ("voice-enroll", AnyView(VoiceEnrollSheet(model: model, store: model.store, speaker: "1")), 620),
+            ("voice-roster", AnyView(VoiceprintView(model: model, store: model.store)), 720),
+        ]
+        for (name, sheet, height) in sheets {
+            let host = NSHostingView(rootView: sheet.preferredColorScheme(.dark))
+            host.frame = NSRect(x: 0, y: 0, width: 640, height: height); host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            if let image = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: image)
+                try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".local/verification/meeting-\(name).png"))
+            }
+        }
         let progress = NSHostingView(rootView: VStack(spacing: 20) {
             MeetingProcessingView(work: MeetingWorkProgress(.queued, started: Date().addingTimeInterval(-75)), canStop: false, stop: {})
             MeetingProcessingView(work: MeetingWorkProgress(.uploading, completed: 42, total: 100), canStop: false, stop: {})

@@ -16,6 +16,7 @@ struct MeetingsView: View {
     @State private var editingSegment: MeetingUtterance?
     @State private var correcting: MeetingUtterance?
     @State private var focusedSegment: String?
+    @State private var enrolling: SpeakerRef?
     init(model: MeetingModel, meetings: MeetingStore, initialTab: String = "转录") {
         self.model = model; self.meetings = meetings; _tab = State(initialValue: initialTab)
     }
@@ -99,6 +100,7 @@ struct MeetingsView: View {
             }
         }
         .sheet(isPresented: $showVoices) { VoiceprintView(model: model, store: meetings) }
+        .sheet(item: $enrolling) { ref in VoiceEnrollSheet(model: model, store: meetings, speaker: ref.id) }
         .sheet(item: $editingSegment) { row in
             MeetingTranscriptEditor(row: row, text: model.current?.text(for: row) ?? row.text) { text in
                 model.edit { $0.setTranscriptText(id: row.id, text: text) }
@@ -177,7 +179,15 @@ struct MeetingsView: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 16)], alignment: .leading, spacing: 12) {
                         ForEach(Array(Set(value.segments.map(\.speaker))).sorted(), id: \.self) { speaker in
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("说话人 " + speaker + (value.voiceLabels?[speaker] == nil ? "" : " · 声纹识别")).font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+                                HStack(spacing: 8) {
+                                    Text("说话人 " + speaker + (value.voiceLabels?[speaker] == nil ? "" : " · 声纹识别")).font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+                                    Spacer(minLength: 0)
+                                    if speaker != "unknown" {
+                                        Button { enrolling = SpeakerRef(id: speaker) } label: { Label(value.voiceLabels?[speaker] == nil ? "加入声纹" : "补充声纹", systemImage: "waveform.badge.plus") }
+                                            .font(LeafType.caption).buttonStyle(.borderless).foregroundStyle(LeafTheme.leaf).handCursor()
+                                            .disabled(model.voiceBusy || model.blocksDictation).help("从这场录音里挑这位说话人的清晰片段，注册成跨会议声纹")
+                                    }
+                                }
                                 TextField(value.name(for: speaker), text: Binding(get: { model.current?.speakerNames[speaker] ?? "" }, set: { name in model.editText { $0.speakerNames[speaker] = name } })).leafInput().accessibilityLabel("说话人 \(speaker) 姓名")
                             }
                         }
@@ -316,14 +326,113 @@ struct MeetingsView: View {
     }
 }
 
+struct SpeakerRef: Identifiable { let id: String }
+
+/// Voiceprints sharing one name are one person; the provider needs one voiceprint per sample.
+struct VoiceGroup: Identifiable {
+    let name: String
+    let voices: [VoiceIdentity]
+    var id: String { name }
+    var enabled: Bool { voices.contains(where: \.enabled) }
+    static func make(_ voices: [VoiceIdentity]) -> [VoiceGroup] {
+        var order: [String] = [], byName: [String: [VoiceIdentity]] = [:]
+        for voice in voices { if byName[voice.name] == nil { order.append(voice.name) }; byName[voice.name, default: []].append(voice) }
+        return order.map { VoiceGroup(name: $0, voices: byName[$0]!) }
+    }
+}
+
+/// Register one diarized speaker of this meeting as a cross-meeting voiceprint from their clearest clips.
+struct VoiceEnrollSheet: View {
+    @ObservedObject var model: MeetingModel
+    @ObservedObject var store: MeetingStore
+    let speaker: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var samples: [VoiceprintSample] = []
+    @State private var chosen: Set<String> = []
+    @State private var started = false
+    private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var existing: [String] { Array(Set(store.index.voices.map(\.name))).sorted() }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("把说话人 \(speaker) 加入声纹").font(LeafType.headline)
+            Text("选 1–2 段只有这个人在说话的录音。每段单独注册成一个声纹，最长 29 秒；同名的声纹都算同一个人。").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+            TextField("姓名", text: $name).leafInput().accessibilityLabel("声纹姓名")
+            if !existing.isEmpty {
+                HStack(spacing: 6) {
+                    Text("已有：").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+                    ForEach(existing, id: \.self) { item in
+                        Button(item) { name = item }.font(LeafType.caption).buttonStyle(.bordered).handCursor()
+                    }
+                }
+            }
+            if samples.isEmpty {
+                Text("这位说话人在这场会议里没有 5 秒以上的连续发言，暂时无法注册。").foregroundStyle(LeafTheme.muted).padding(.vertical, 20)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(samples) { sample in sampleRow(sample) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 340).leafScrollWell()
+            }
+            if !model.message.isEmpty, started { Text(model.message).font(LeafType.caption).textSelection(.enabled) }
+            Text("选中的片段会临时传到你的私有 S3（15 分钟签名链接）供豆包读取，注册后立即删除；豆包会保存音频与声纹，移除为软删除。").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+            HStack {
+                Button("取消") { model.stopPlayback(); dismiss() }.handCursor().disabled(model.voiceBusy)
+                Spacer()
+                if model.voiceBusy { ProgressView().controlSize(.small) }
+                Button(chosen.isEmpty ? "注册声纹" : "注册 \(chosen.count) 段声纹") {
+                    started = true
+                    let picked = samples.filter { chosen.contains($0.id) }
+                    Task { if await model.enrollVoice(speaker: speaker, name: trimmed, samples: picked) { dismiss() } }
+                }.buttonStyle(PrimaryStyle()).handCursor().disabled(trimmed.isEmpty || chosen.isEmpty || model.voiceBusy)
+            }
+        }.padding(26).frame(width: 640).background(LeafTheme.mist)
+            .onAppear {
+                samples = model.voiceSamples(for: speaker)
+                chosen = Set(samples.prefix(1).map(\.id))
+                if let value = model.current {
+                    let manual = (value.speakerNames[speaker] ?? "").trimmingCharacters(in: .whitespaces)
+                    name = manual.isEmpty ? (value.voiceLabels?[speaker] ?? "") : manual
+                }
+            }
+            .onDisappear { model.stopPlayback() }
+    }
+    private func clock(_ seconds: Double) -> String { let n = max(0, Int(seconds)); return String(format: "%02d:%02d", n / 60, n % 60) }
+    private func sampleRow(_ sample: VoiceprintSample) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Toggle("", isOn: Binding(get: { chosen.contains(sample.id) }, set: { on in if on { chosen.insert(sample.id) } else { chosen.remove(sample.id) } }))
+                .labelsHidden().toggleStyle(.checkbox)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("\(clock(sample.start)) · \(Int(sample.seconds.rounded())) 秒").monospacedDigit().font(LeafType.headline)
+                    if !sample.clean { Text("前后紧挨别人说话").font(LeafType.caption).foregroundStyle(.orange) }
+                    Spacer()
+                    Button(model.previewingSample == sample.id ? "停止" : "试听") {
+                        if model.previewingSample == sample.id { model.stopPlayback() } else { model.preview(sample) }
+                    }.font(LeafType.caption).handCursor()
+                }
+                Text(sample.text).font(LeafType.caption).foregroundStyle(LeafTheme.muted).lineLimit(2)
+            }
+        }.padding(8)
+    }
+}
+
 struct VoiceprintView: View {
     @ObservedObject var model: MeetingModel
     @ObservedObject var store: MeetingStore
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var url = ""
-    @State private var renaming: VoiceIdentity?
-    @State private var deleting: VoiceIdentity?
+    @State private var renaming: VoiceGroup?
+    @State private var deleting: [VoiceIdentity]?
+    @State private var expanded: Set<String> = []
+    @State private var showURL = false
+    private var deletingTitle: String {
+        guard let deleting, let first = deleting.first else { return "" }
+        let count = store.index.voices.filter { $0.name == first.name }.count
+        return (deleting.count > 1 ? "移除 \(first.name) 的全部 \(deleting.count) 段声纹？" : count > 1 ? "移除 \(first.name) 的这一段声纹？" : "从豆包可用声纹中移除 \(first.name)？") + "这是软删除，不代表物理清除。"
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack { Text("记住说话人的声音").font(LeafType.headline); Spacer(); Button("完成") { url = ""; dismiss() }.handCursor() }
@@ -333,27 +442,54 @@ struct VoiceprintView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if store.index.voices.isEmpty { Text("还没有声纹。可以先使用会议内说话人编号，或从临时签名音频注册身份。").foregroundStyle(LeafTheme.muted) }
-                    ForEach(store.index.voices) { voice in
-                        HStack {
-                            Toggle(voice.name, isOn: Binding(get: { voice.enabled }, set: { _ in model.toggleVoice(voice) }))
-                            Spacer()
-                            Button("改名") { renaming = voice }.handCursor()
-                            Button("移除…", role: .destructive) { deleting = voice }.handCursor()
+                    ForEach(VoiceGroup.make(store.index.voices)) { group in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Toggle(isOn: Binding(get: { group.enabled }, set: { model.setVoicesEnabled(Set(group.voices.map(\.id)), $0) })) {
+                                    HStack(spacing: 6) {
+                                        Text(group.name)
+                                        if group.voices.count > 1 { Text("· \(group.voices.count) 段声纹").foregroundStyle(LeafTheme.muted) }
+                                    }
+                                }
+                                if group.voices.count > 1 {
+                                    Button { if expanded.contains(group.id) { expanded.remove(group.id) } else { expanded.insert(group.id) } } label: {
+                                        Image(systemName: expanded.contains(group.id) ? "chevron.up" : "chevron.down")
+                                    }.buttonStyle(.borderless).handCursor().help("查看每一段声纹")
+                                }
+                                Spacer()
+                                Button("改名") { renaming = group }.handCursor()
+                                Button("移除…", role: .destructive) { deleting = group.voices }.handCursor()
+                            }
+                            if expanded.contains(group.id) {
+                                ForEach(Array(group.voices.enumerated()), id: \.element.id) { n, voice in
+                                    HStack {
+                                        Text("第 \(n + 1) 段 · \(String(voice.id.prefix(8)))").font(LeafType.caption).foregroundStyle(LeafTheme.muted).monospaced()
+                                        Spacer()
+                                        Button("移除这一段…", role: .destructive) { deleting = [voice] }.font(LeafType.caption).handCursor()
+                                    }.padding(.leading, 26)
+                                }
+                            }
                         }
                     }
                     Divider()
-                    Text("注册跨会议身份").font(LeafType.headline)
-                    TextField("姓名", text: $name).leafInput().accessibilityLabel("声纹姓名")
-                    SecureField("HTTPS 音频签名 URL", text: $url).leafInput().accessibilityLabel("声纹音频签名 URL")
-                    Text("仅使用你有权处理的清晰单人语音，5–30 秒，wav / pcm / mp3。豆包会读取此 URL 并保存音频与声纹。URL 仅本次使用，不写入历史；不要使用公开永久链接。当前不会自动上传本机录音。").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
-                    Button("提交音频 URL 并注册") { model.registerVoice(name: name, url: url); url = "" }.buttonStyle(PrimaryStyle()).handCursor().disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || url.isEmpty)
+                    Text("要从会议录音加入声纹：打开会议的原始转录，点说话人名称旁的「加入声纹」，挑片段试听后注册。").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+                    DisclosureGroup("用音频签名 URL 注册", isExpanded: $showURL) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            TextField("姓名", text: $name).leafInput().accessibilityLabel("声纹姓名")
+                            SecureField("HTTPS 音频签名 URL", text: $url).leafInput().accessibilityLabel("声纹音频签名 URL")
+                            Text("仅使用你有权处理的清晰单人语音，5–30 秒，wav / pcm / mp3。豆包会读取此 URL 并保存音频与声纹。URL 仅本次使用，不写入历史；不要使用公开永久链接。").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
+                            Button("提交音频 URL 并注册") { model.registerVoice(name: name, url: url); url = "" }.buttonStyle(PrimaryStyle()).handCursor().disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || url.isEmpty)
+                        }.padding(.top, 8)
+                    }
                 }
             }.frame(maxHeight: 430).disabled(model.voiceBusy)
             Text("移除使用供应商软删除：停止后续识别，不承诺物理清除。注册结果不明确时请先刷新，避免重复注册。").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
         }.padding(26).frame(width: 640).background(LeafTheme.mist)
-            .sheet(item: $renaming) { voice in VoiceNameEditor(voice: voice) { model.updateVoice($0) } }
-            .confirmationDialog("从豆包可用声纹中移除这位说话人？这是软删除，不代表物理清除。", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
-                Button("移除声纹", role: .destructive) { if let deleting { model.updateVoice(deleting, delete: true) }; deleting = nil }
+            .sheet(item: $renaming) { group in
+                VoiceNameEditor(voice: group.voices[0]) { renamed in model.updateVoices(group.voices.map { var v = $0; v.name = renamed.name; return v }) }
+            }
+            .confirmationDialog(deletingTitle, isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+                Button("移除声纹", role: .destructive) { if let deleting { model.updateVoices(deleting, delete: true) }; deleting = nil }
                 Button("取消", role: .cancel) { deleting = nil }
             }
     }

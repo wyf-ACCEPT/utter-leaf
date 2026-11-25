@@ -257,7 +257,8 @@ struct LocalDatabase: Codable {
 }
 
 enum Credentials {
-    static let allowed = ["DOUBAO_API_KEY", "DEEPSEEK_API_KEY", "UTTERLEAF_VOLC_ACCESS_KEY_ID", "UTTERLEAF_VOLC_SECRET_ACCESS_KEY"]
+    static let allowed = ["DOUBAO_API_KEY", "DEEPSEEK_API_KEY", "UTTERLEAF_VOLC_ACCESS_KEY_ID", "UTTERLEAF_VOLC_SECRET_ACCESS_KEY",
+                          "UTTERLEAF_AWS_ACCESS_KEY_ID", "UTTERLEAF_AWS_SECRET_ACCESS_KEY", "UTTERLEAF_VOICEPRINT_BUCKET", "UTTERLEAF_VOICEPRINT_REGION"]
     static let service = "network.utterleaf.personal"
 
     /// Where a credential currently comes from. `locked` means a Keychain item exists but this build
