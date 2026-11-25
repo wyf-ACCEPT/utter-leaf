@@ -127,9 +127,12 @@ struct MeetingsView: View {
             HStack {
                 Text(status(value.state) + " · " + clock(value.seconds)).font(LeafType.caption).foregroundStyle(LeafTheme.muted)
                 Spacer()
-                Button("回听") { model.playback() }.disabled(model.recording).handCursor()
-                Button("停止播放", action: model.stopPlayback).handCursor()
-                Button(model.audioExporting ? "导出中…" : "导出 M4A", action: model.exportAudio).handCursor().disabled(model.recording || model.audioExporting || value.state == "saving")
+                Group {
+                    Button { model.playback() } label: { Label("回听", systemImage: "play.fill") }.disabled(model.recording)
+                    Button(action: model.stopPlayback) { Label("停止播放", systemImage: "stop.fill") }
+                    Button(action: model.exportAudio) { Label(model.audioExporting ? "导出中…" : "导出 M4A", systemImage: "square.and.arrow.up") }
+                        .disabled(model.recording || model.audioExporting || value.state == "saving")
+                }.buttonStyle(LeafActionButtonStyle()).handCursor()
             }
             if !model.recording {
                 if !value.segments.isEmpty { MeetingNamingView(model: model, meeting: value) }
@@ -151,7 +154,7 @@ struct MeetingsView: View {
                         exportFile = MeetingTextFile(text: text); exportName = MeetingTextExport.filename(value, section: section); exporting = true
                     } label: { Label("导出 TXT", systemImage: "square.and.arrow.up") }
                         .handCursor().help("导出当前的\(section.title)，使用 UTF-8 编码")
-                }.buttonStyle(.bordered)
+                }.buttonStyle(LeafActionButtonStyle())
                     .disabled(MeetingTextExport.body(value, section: section, references: model.briefReferences) == nil)
             }
             switch tab {
@@ -229,8 +232,8 @@ struct MeetingsView: View {
                         Text(MeetingProtocol.briefForDisplay(value.brief, references: false))
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
                     }.frame(height: 360).leafScrollWell().accessibilityLabel("会议 Brief，无溯源编号")
-                    Button("编辑原稿") { model.briefReferences = true; model.saveOptions() }
-                        .buttonStyle(.bordered).handCursor().help("展开带溯源编号的原稿进行编辑")
+                    Button { model.briefReferences = true; model.saveOptions() } label: { Label("编辑原稿", systemImage: "pencil") }
+                        .buttonStyle(LeafActionButtonStyle()).handCursor().help("展开带溯源编号的原稿进行编辑")
                 }
             }
             if !model.recording {
@@ -241,7 +244,7 @@ struct MeetingsView: View {
                         Button(value.brief.isEmpty ? "直接生成 Brief" : "更新 Brief") { tab = "Brief"; model.summarize() }.disabled(model.busy || value.segments.isEmpty).handCursor()
                         Button(value.voiceLabels == nil ? "声纹识别说话人" : "重新声纹识别") { tab = "转录"; model.identifySpeakers() }.disabled(model.busy || value.segments.isEmpty).handCursor()
                             .help("从每位说话人随机抽几句与已注册声纹比对；手动改过的名字不受影响")
-                    }.buttonStyle(.bordered)
+                    }.buttonStyle(LeafActionButtonStyle())
                 }.font(LeafType.caption)
 
                 HStack {

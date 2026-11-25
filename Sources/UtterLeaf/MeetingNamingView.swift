@@ -10,7 +10,10 @@ struct MeetingNamingView: View {
                 Text("会议命名").font(LeafType.caption).foregroundStyle(LeafTheme.muted)
                 Spacer()
                 if model.namingMeetingID == meeting.id { ProgressView().controlSize(.small); Text("正在生成 3 个候选…").font(LeafType.caption) }
-                else { Button(meeting.nameCandidates == nil ? "生成 3 个候选名称" : "重新生成候选") { model.suggestNames() }.handCursor().disabled(model.busy || model.namingMeetingID != nil) }
+                else {
+                    Button { model.suggestNames() } label: { Label(meeting.nameCandidates == nil ? "生成 3 个候选名称" : "重新生成候选", systemImage: "arrow.clockwise") }
+                        .buttonStyle(LeafActionButtonStyle()).handCursor().disabled(model.busy || model.namingMeetingID != nil)
+                }
             }
             if let names = meeting.nameCandidates, !names.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], alignment: .leading, spacing: 10) {

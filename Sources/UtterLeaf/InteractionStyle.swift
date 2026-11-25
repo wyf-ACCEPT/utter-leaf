@@ -126,9 +126,17 @@ struct MeetingToolbarButtonStyle: ButtonStyle {
     }
 }
 
+/// Compact secondary action (play, export, copy…): same leaf capsule as the toolbar, one size smaller.
+struct LeafActionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        PrimaryButtonFace(configuration: configuration, secondary: true, compact: true)
+    }
+}
+
 struct PrimaryButtonFace: View {
     let configuration: ButtonStyleConfiguration
     var secondary = false
+    var compact = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
@@ -137,7 +145,8 @@ struct PrimaryButtonFace: View {
         return enabled ? (configuration.isPressed ? 0.72 : hovered ? 0.87 : 1) : 0.35
     }
     var body: some View {
-        configuration.label.font(.system(size: LeafType.scaled(14), weight: .semibold)).padding(.horizontal, 24).frame(height: 46)
+        configuration.label.font(.system(size: LeafType.scaled(compact ? 13 : 14), weight: .semibold))
+            .padding(.horizontal, compact ? 14 : 24).frame(height: compact ? 32 : 46)
             .foregroundStyle(secondary ? LeafTheme.leaf.opacity(enabled ? 1 : 0.5) : LeafTheme.actionInk)
             .background(LeafTheme.leaf.opacity(fillOpacity), in: Capsule())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
