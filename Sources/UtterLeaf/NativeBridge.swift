@@ -1,10 +1,12 @@
 import AppKit
 import AVFoundation
 import Carbon
+import CoreAudio
 import UtterLeafCore
+import UtterLeafObjC
 
 @MainActor final class Microphone {
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private var tapInstalled = false
     private var isolation: AVAudioUnitEffect?
     private var tapNode: AVAudioNode?
@@ -23,12 +25,46 @@ import UtterLeafCore
     /// (the model behind system Voice Isolation) before conversion, so background noise such as
     /// fan vibration is removed before audio reaches any ASR provider.
     func start(voiceIsolation: Bool = false) throws {
+        guard Self.defaultInputAvailable() else {
+            throw AppFailure("没有可用的麦克风输入设备。请检查输入设备后重试。", code: "microphone_unavailable")
+        }
+        do { try startOnce(voiceIsolation: voiceIsolation) }
+        catch {
+            // A long-lived engine can keep a stale device after sleep or an input change; rebuild once.
+            NSLog("UtterLeaf: microphone start failed (%@); rebuilding audio engine", String(describing: error))
+            stop(); rebuildEngine()
+            do { try startOnce(voiceIsolation: voiceIsolation) }
+            catch { stop(); rebuildEngine(); throw error }
+        }
+    }
+    /// True when CoreAudio reports a default input device right now.
+    static func defaultInputAvailable() -> Bool {
+        var device = AudioDeviceID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device)
+        return status == noErr && device != kAudioObjectUnknown
+    }
+    private func rebuildEngine() {
+        engine = AVAudioEngine(); isolation = nil; isolating = false; tapNode = nil; tapInstalled = false
+    }
+    /// AVAudioEngine raises Objective-C exceptions for invalid device formats; turn them into Swift errors.
+    private func guarded(_ step: String, _ body: () -> Void) throws {
+        do { try ULObjC.catching(body) }
+        catch {
+            NSLog("UtterLeaf: audio engine raised during %@: %@", step, error.localizedDescription)
+            throw AppFailure("麦克风输入设备不可用或刚刚切换，请检查输入设备后重试。", code: "microphone_exception")
+        }
+    }
+    private func startOnce(voiceIsolation: Bool) throws {
         let input = engine.inputNode
         let hardware = input.outputFormat(forBus: 0)
         guard hardware.sampleRate > 0, hardware.channelCount > 0 else {
             throw AppFailure("没有可用的麦克风输入设备。", code: "microphone_unavailable")
         }
-        let node = voiceIsolation ? routeThroughIsolation(input: input, hardware: hardware) : resetRouting()
+        var routed: AVAudioNode?
+        try guarded("routing") { routed = voiceIsolation ? routeThroughIsolation(input: input, hardware: hardware) : resetRouting() }
+        guard let node = routed else { throw AppFailure("没有可用的麦克风输入设备。", code: "microphone_unavailable") }
         let source = node.outputFormat(forBus: 0)
         guard source.sampleRate > 0, source.channelCount > 0,
               let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false),
@@ -36,7 +72,7 @@ import UtterLeafCore
             throw AppFailure("没有可用的麦克风输入设备。", code: "microphone_unavailable")
         }
         tapNode = node
-        node.installTap(onBus: 0, bufferSize: 2048, format: source) { [weak self] buffer, _ in
+        let tap: AVAudioNodeTapBlock = { [weak self] buffer, _ in
             let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 16000 / source.sampleRate) + 32)
             guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
             var consumed = false; var error: NSError?
@@ -52,19 +88,23 @@ import UtterLeafCore
             let data = Data(bytes: samples, count: count * 2)
             DispatchQueue.main.async { self?.onChunk?(data, rms) }
         }
+        try guarded("installTap") { node.installTap(onBus: 0, bufferSize: 2048, format: source, block: tap) }
         tapInstalled = true
         configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.onDisconnect?() }
         }
-        do { engine.prepare(); try engine.start() } catch { stop(); throw AppFailure("无法启动麦克风，请检查输入设备。", code: "audio_engine_start") }
+        var startError: Error?
+        do { try guarded("start") { engine.prepare(); do { try engine.start() } catch { startError = error } } }
+        catch { stop(); throw error }
+        if startError != nil { stop(); throw AppFailure("无法启动麦克风，请检查输入设备。", code: "audio_engine_start") }
     }
     private func requestPermission() async -> Bool { await AVCaptureDevice.requestAccess(for: .audio) }
     func stop() {
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
         configurationObserver = nil
-        if tapInstalled { (tapNode ?? engine.inputNode).removeTap(onBus: 0); tapInstalled = false }
-        tapNode = nil
-        engine.stop()
+        let node = tapInstalled ? (tapNode ?? engine.inputNode) : nil, engine = engine
+        if (try? ULObjC.catching({ node?.removeTap(onBus: 0); engine.stop() })) == nil { NSLog("UtterLeaf: audio engine raised while stopping") }
+        tapInstalled = false; tapNode = nil
     }
     /// Builds input -> isolation -> muted main mixer. The mixer connection keeps the effect pulled in
     /// real time; its output volume is zero so the microphone is never played through the speakers.

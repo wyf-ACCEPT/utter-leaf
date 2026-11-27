@@ -8,8 +8,9 @@ let package = Package(
     targets: [
         .systemLibrary(name: "CZlib", path: "Sources/CZlib"),
         .target(name: "UtterLeafCore", dependencies: ["CZlib"]),
-        .executableTarget(name: "UtterLeaf", dependencies: ["UtterLeafCore"]),
-        .testTarget(name: "UtterLeafCoreTests", dependencies: ["UtterLeafCore", "UtterLeaf"])
+        .target(name: "UtterLeafObjC"),
+        .executableTarget(name: "UtterLeaf", dependencies: ["UtterLeafCore", "UtterLeafObjC"]),
+        .testTarget(name: "UtterLeafCoreTests", dependencies: ["UtterLeafCore", "UtterLeaf", "UtterLeafObjC"])
     ],
     swiftLanguageModes: [.v5]
 )
