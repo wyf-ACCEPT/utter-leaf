@@ -111,35 +111,43 @@ import UtterLeafCore
                 try await self.mic.ensurePermission(); try Task.checkCancellation()
                 if pipeline != .file {
                     let price = PriceSnapshot.asr(pipeline, stream: self.store.database.preferences.streamPrice, file: self.store.database.preferences.filePrice)
-                    try await api.startStream(pipeline: pipeline, job: current.id, price: price)
                     var continuation: AsyncStream<Data>.Continuation!
                     let stream = AsyncStream<Data> { continuation = $0 }
                     self.continuation = continuation
+                    // Connect while the cue plays and the microphone starts: the TLS + WebSocket handshake
+                    // takes about a second through the proxy. Audio captured meanwhile queues in `stream`
+                    // and is sent at up to 2x real time (100 ms spacing, within Doubao's 100–200 ms guidance)
+                    // until the backlog clears.
                     self.upload = Task {
                         do {
+                            let connectStarted = ContinuousClock.now
+                            try await api.startStream(pipeline: pipeline, job: current.id, price: price)
+                            NSLog("UtterLeaf: ASR stream connected in %.0f ms", Self.milliseconds(since: connectStarted))
                             let clock = ContinuousClock()
                             var last = clock.now - .seconds(1)
                             for await chunk in stream {
-                                try await clock.sleep(until: last + .milliseconds(200))
+                                try await clock.sleep(until: last + .milliseconds(100))
                                 try Task.checkCancellation(); last = clock.now
                                 try await api.send(chunk)
                             }
                             try Task.checkCancellation()
-                            try await clock.sleep(until: last + .milliseconds(200))
+                            try await clock.sleep(until: last + .milliseconds(100))
                             try await api.send(self.chunkBuffer, final: true)
                         } catch {
                             api.finishCall(error: error)
-                            if self.activeToken == token && self.phase == .recording { self.abort(message: safeFailure(error).message) }
+                            if self.activeToken == token && (self.phase == .recording || self.phase == .starting) { self.abort(message: safeFailure(error).message) }
                             throw error
                         }
                     }
                 }
+                let micStarted = ContinuousClock.now
                 try await self.sounds.beforeMicrophone(preferences: self.activeSound)
                 guard self.activeToken == token else { return }
                 self.mic.onChunk = { [weak self] data, rms in self?.accept(data, rms: rms, token: token) }
                 try self.mic.start(voiceIsolation: self.store.database.preferences.voiceIsolation ?? true); try Task.checkCancellation()
                 guard self.activeToken == token else { self.mic.stop(); return }
                 self.changePhase(.recording)
+                NSLog("UtterLeaf: microphone ready %.0f ms after start", Self.milliseconds(since: micStarted))
                 self.watchdog = Task {
                     for tick in 0..<RecordingLimit.seconds {
                         try? await Task.sleep(for: .seconds(1))
@@ -155,6 +163,10 @@ import UtterLeafCore
                 if self.activeToken == token { api.cancel(); self.fail(error) }
             }
         }
+    }
+    nonisolated static func milliseconds(since start: ContinuousClock.Instant) -> Double {
+        let d = ContinuousClock.now - start
+        return Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
     }
     private func accept(_ data: Data, rms: Float, token: UUID) {
         guard activeToken == token, phase == .recording || phase == .starting else { return }
